@@ -14,9 +14,10 @@ from sklearn.metrics import (
 from sklearn.preprocessing import KBinsDiscretizer, StandardScaler
 import category_encoders as ce
 from sklearn.neighbors import KNeighborsRegressor
-from sklearn.preprocessing import KBinsDiscretizer, StandardScaler
-from sklearn.neighbors import KNeighborsRegressor
 from sklearn.impute import SimpleImputer
+from sklearn.svm import SVR
+from sklearn.linear_model import LinearRegression
+from catboost import CatBoostRegressor
 
 
 # Налаштування відображення
@@ -170,26 +171,9 @@ for col in useful_cat_cols:
 # -----------------------------
 # 7. Підготовка даних для моделі
 # -----------------------------
+# CatBoost працює напряму з категоріями
 numeric_features = ["Experience"]
 categorical_features = ["Qualification", "University", "Role", "Cert"]
-
-X_train = train_df[numeric_features + categorical_features]
-y_train = train_df[target_col]
-
-X_valid = valid_df[numeric_features + categorical_features]
-y_valid = valid_df[target_col]
-
-
-
-# -----------------------------
-# 8. Підготовка даних для моделі (SVM-style preprocessing)
-# -----------------------------
-
-numeric_features = ["Experience"]
-categorical_features = ["Qualification", "University", "Role", "Cert"]
-
-# ВАЖЛИВО: ID-колонки НЕ використовуються
-# Name, Phone_Number, Date_Of_Birth — видалені з моделі
 
 X_train = train_df[numeric_features + categorical_features].copy()
 y_train = train_df[target_col].copy()
@@ -197,46 +181,53 @@ y_train = train_df[target_col].copy()
 X_valid = valid_df[numeric_features + categorical_features].copy()
 y_valid = valid_df[target_col].copy()
 
-# 8.0 Імпутація пропусків у числових ознаках
+# -----------------------------
+# 7.1. Імпутація пропусків у числових
+# -----------------------------
 num_imputer = SimpleImputer(strategy="median")
 X_train[numeric_features] = num_imputer.fit_transform(X_train[numeric_features])
 X_valid[numeric_features] = num_imputer.transform(X_valid[numeric_features])
 
-# 8.1 KBinsDiscretizer (як у SVM-прикладі)
-kbins = KBinsDiscretizer(
-    n_bins=5,
-    encode="ordinal",
-    strategy="quantile"
-).fit(X_train[numeric_features])
-
-X_train[numeric_features] = kbins.transform(X_train[numeric_features]).astype(int).astype(str)
-X_valid[numeric_features] = kbins.transform(X_valid[numeric_features]).astype(int).astype(str)
-
-# 8.2 TargetEncoder (як у SVM-прикладі)
-encoder = ce.TargetEncoder()
-X_train = encoder.fit_transform(X_train, y_train)
-X_valid = encoder.transform(X_valid)
-
-# 8.3 Масштабування після target encoding
-scaler = StandardScaler().set_output(transform="pandas")
-X_train = scaler.fit_transform(X_train)
-X_valid = scaler.transform(X_valid)
+# -----------------------------
+# 7.2. Імпутація пропусків у категоріях
+# -----------------------------
+cat_imputer = SimpleImputer(strategy="most_frequent")
+X_train[categorical_features] = cat_imputer.fit_transform(X_train[categorical_features])
+X_valid[categorical_features] = cat_imputer.transform(X_valid[categorical_features])
 
 # -----------------------------
-# 9. Модель KNeighborsRegressor (як вимагалося в ДЗ)
+# 7.3. Перетворення категорій у string
 # -----------------------------
-knn_model = KNeighborsRegressor(
-    n_neighbors=20,        # стабільніший прогноз
-    weights="distance",
-    metric="minkowski",
-    p=2
+for col in categorical_features:
+    X_train[col] = X_train[col].astype(str)
+    X_valid[col] = X_valid[col].astype(str)
+
+# CatBoost потребує індекси категоріальних колонок
+cat_features_idx = [X_train.columns.get_loc(col) for col in categorical_features]
+
+# -----------------------------
+# 7.4. Модель CatBoost (оптимальні параметри)
+# -----------------------------
+model = CatBoostRegressor(
+    iterations=800,
+    learning_rate=0.05,
+    depth=8,
+    loss_function="MAE",
+    eval_metric="MAE",
+    random_seed=42,
+    verbose=False
 )
 
-knn_model.fit(X_train, y_train)
-y_valid_pred = knn_model.predict(X_valid)
+model.fit(
+    X_train,
+    y_train,
+    cat_features=cat_features_idx
+)
+
+y_valid_pred = model.predict(X_valid)
 
 # -----------------------------
-# 10. Метрики
+# 8.Метрики
 # -----------------------------
 mae = mean_absolute_error(y_valid, y_valid_pred)
 mse = mean_squared_error(y_valid, y_valid_pred)
@@ -244,7 +235,7 @@ rmse = np.sqrt(mse)
 r2 = r2_score(y_valid, y_valid_pred)
 mape = mean_absolute_percentage_error(y_valid, y_valid_pred)
 
-print("\n=== Оцінка точності моделі KNN (SVM-style preprocessing) ===")
+print("\n=== CatBoost Salary Model ===")
 print(f"MAE:   {mae:.2f}")
 print(f"MSE:   {mse:.2f}")
 print(f"RMSE:  {rmse:.2f}")
